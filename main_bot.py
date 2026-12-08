@@ -31,16 +31,20 @@ class PromptBot:
         user_id = update.effective_user.id
         self.db.setup_user(user_id, update.effective_user.username)
 
-        await update.message.reply_html(
-            rf"👋 Welcome to AI Prompt Generator! \n\n"
-            rf"I'm trained on 500+ expert prompt templates from McKinsey, Google, OpenAI, and more.\n\n"
-            rf"To get a premium prompt, just tell me what you need!\n\n"
-            rf"Example: \"Generate a prompt for creating a PPT about AI trends for executives\"\n\n"
-            rf"Or use commands:\n"
-            rf"/generate - Start a new prompt\n"
-            rf"/templates - See available template types\n"
-            rf"/help - Get help",
-            reply_markup=ForceReply(selective=True)
+        welcome_text = (
+            "👋 *Welcome to AI Prompt Generator!*\n\n"
+            "I'm trained on 500+ expert prompt templates from McKinsey, Google, OpenAI, and more.\n\n"
+            "To get a premium prompt, just tell me what you need!\n\n"
+            "💡 *Example:* \"Generate a prompt for creating a PPT about AI trends for executives\"\n\n"
+            "🚀 *Commands:*\n"
+            "/generate - Start a new prompt\n"
+            "/templates - See available template types\n"
+            "/help - Get help"
+        )
+
+        await update.message.reply_text(
+            welcome_text,
+            parse_mode='Markdown'
         )
         return ConversationHandler.END
 
@@ -77,7 +81,6 @@ Type /generate to get started!
         keyboard = [
             [InlineKeyboardButton("📊 Content & Copywriting", callback_data='content_copywriting')],
             [InlineKeyboardButton("📈 Marketing & Growth", callback_data='marketing')],
-            [InlineKeyboardButton("📝 Blog/Presentation", callback_data='content_copywriting')],
             [InlineKeyboardButton("💻 Product & Engineering", callback_data='product_management')],
             [InlineKeyboardButton("🤖 AI/ML Engineering", callback_data='ai_ml_engineering')],
             [InlineKeyboardButton("👥 Customer Support", callback_data='customer_support')],
@@ -118,7 +121,6 @@ Type /generate to get started!
             )
             return WAITING_FOR_QUERY
         else:
-            # Auto-generate with quick context
             await self._collect_context_and_generate(update, context)
             return ConversationHandler.END
 
@@ -130,15 +132,9 @@ Type /generate to get started!
         user_id = update.effective_user.id
 
         if query.data == 'questions':
-            # Start asking questions
             await self._ask_next_question(query, user_id)
         elif query.data == 'quick':
-            # Quick generation
             await self._collect_context_and_generate(update, context)
-        elif query.data.startswith('template_'):
-            # Template selection
-            template_type = query.data.replace('template_', '')
-            await query.message.reply_text(f"Great! I'll use the {template_type} template.")
 
         return WAITING_FOR_QUERY
 
@@ -179,12 +175,8 @@ Type /generate to get started!
         user_data = self.user_context[user_id]
         domain = user_data["domain"]
         templates = self.db.get_prompt_templates(domain)
-
-        # Get the best template for this use case
-        # For simplicity, pick the first relevant one (in production, use embedding search)
         best_template = templates[0]
 
-        # Build context variables
         context_vars = {
             "task": user_data["query"],
             "audience": "professionals",
@@ -200,20 +192,17 @@ Type /generate to get started!
             "date": "2024"
         }
 
-        # Merge any collected context
         if "answers" in user_data:
             context_vars.update(user_data["answers"])
 
-        # Generate prompt using Gemini
         try:
             prompt = await self.llm.generate_prompt(best_template["prompt_structure"], context_vars)
 
-            # Store feedback data
+            # Store feedback data (Synchronous)
             self.db.store_user_feedback(
                 user_id, prompt, "generated", str(context_vars)
             )
 
-            # Show result with template name
             await self._show_result(update, prompt, best_template["name"], domain)
 
         except Exception as e:
@@ -221,45 +210,17 @@ Type /generate to get started!
             await (update.message if update else context.bot.send_message).reply_text(
                 "Oops! Something went wrong. Let me try again..."
             )
-            # Rotate API key and retry
             self.llm.rotate_key()
 
     async def _show_result(self, update, prompt: str, template_name: str, domain: str):
-        """Show the generated prompt with options"""
-        reply_markup = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("👍 Great!", callback_data='like'),
-                InlineKeyboardButton("👎 Not quite", callback_data='dislike'),
-                InlineKeyboardButton("✏️ Improve", callback_data='improve')
-            ],
-            [
-                InlineKeyboardButton("🔄 Another template", callback_data='another'),
-                InlineKeyboardButton("📚 See pattern", callback_data='pattern')
-            ]
-        ])
-
+        """Show the generated prompt"""
         await update.message.reply_text(
-            f"✨ Premium Prompt Generated!\n\n"
-            f"Template: *{template_name}* (Domain: {domain.replace('_', ' ').title()})\n\n"
+            f"✨ *Premium Prompt Generated!*\n\n"
+            f"Template: {template_name}\n\n"
             f"```\n{prompt}\n```\n\n"
-            f"Use this prompt with ChatGPT, Claude, or any LLM. Follow the structure for best results!",
-            parse_mode='Markdown',
-            reply_markup=reply_markup
+            f"Use this prompt with any LLM!",
+            parse_mode='Markdown'
         )
-
-    async def improve_prompt(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-        """Handle prompt improvement request"""
-        user_id = update.effective_user.id
-        user_data = self.user_context.get(user_id, {})
-
-        if not user_data.get("last_prompt"):
-            await update.message.reply_text("I don't have a previous prompt to improve. Let me generate one first!")
-            return ConversationHandler.END
-
-        await update.message.reply_text("What would you like to improve? (e.g., 'more details', 'simpler', 'add constraints')")
-
-        return ConversationHandler.END
-
 
 def main():
     """Run the bot"""
@@ -272,18 +233,15 @@ def main():
 
     application = ApplicationBuilder().token(os.getenv("TELEGRAM_BOT_TOKEN")).build()
 
-    # Register handlers
     application.add_handler(CommandHandler("start", bot.start))
     application.add_handler(CommandHandler("help", bot.help_command))
     application.add_handler(CommandHandler("templates", bot.templates))
-    application.add_handler(CommandHandler("generate", bot.start))  # Same as start
+    application.add_handler(CommandHandler("generate", bot.start))
 
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot.handle_message))
     application.add_handler(CallbackQueryHandler(bot.button_callback))
 
-    # Run the bot
     application.run_polling()
-
 
 if __name__ == "__main__":
     main()
