@@ -1,6 +1,7 @@
 import os
 import google.generativeai as genai
 import asyncio
+from itertools import cycle
 
 class GeminiClient:
     def __init__(self):
@@ -8,31 +9,45 @@ class GeminiClient:
             if proxy_key in os.environ:
                 del os.environ[proxy_key]
 
-        api_key = os.getenv("GEMINI_API_KEYS", "").strip()
-        if not api_key:
+        api_keys = os.getenv("GEMINI_API_KEYS", "").split(",")
+        self.keys = [k.strip() for k in api_keys if k.strip()]
+        if not self.keys:
             raise ValueError("No GEMINI_API_KEYS found in environment")
         
-        genai.configure(api_key=api_key)
+        self.key_cycle = cycle(self.keys)
+        self._configure_client(self.keys[0])
+
+    def _configure_client(self, key: str):
+        genai.configure(api_key=key)
         self.model = genai.GenerativeModel('gemini-1.5-flash')
+
+    def rotate_key(self):
+        key = next(self.key_cycle)
+        self._configure_client(key)
+        return key
 
     async def generate_prompt(self, template: str, context_vars: dict) -> str:
         prompt_pattern = template.format(**context_vars)
         system_prompt = f"""
-You are an expert prompt engineer. 
-Task: Generate a high-quality prompt following the R-C-T-F-S-C-Q pattern (Role, Context, Task, Framework, Style, Constraints, Quality bar).
+You are an elite prompt engineer trained on 500+ expert prompt engineering frameworks.
+Your task is to take the user's request and turn it into an exceptionally detailed, professional prompt following the R-C-T-F-S-C-Q pattern (Role, Context, Task, Framework, Style, Constraints, Quality bar).
 
-User request: {context_vars.get('task', '')}
-Template structure to follow: {prompt_pattern}
+User context variables: {context_vars}
+Base Template Structure: {prompt_pattern}
+
+Generate the final, fully fleshed-out prompt now. Output only the prompt in clean markdown.
 """
 
         try:
-            response = await asyncio.to_thread(self.model.generate_content, system_prompt)
-            
-            # Check if response was blocked by safety filters
-            if not response.candidates or not response.candidates[0].content.parts:
-                return "Error: Gemini blocked this request due to safety settings. Try a different phrasing."
-                
+            response = await asyncio.wait_for(
+                asyncio.to_thread(self.model.generate_content, system_prompt),
+                timeout=30.0
+            )
             return response.text
         except Exception as e:
-            print(f"🔥 GEMINI EXCEPTION: {str(e)}")
-            raise e
+            if "quota" in str(e).lower() or "429" in str(e) or "404" in str(e):
+                self.rotate_key()
+                response = await asyncio.to_thread(self.model.generate_content, system_prompt)
+                return response.text
+            else:
+                raise e
