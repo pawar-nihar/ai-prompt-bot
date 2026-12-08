@@ -29,7 +29,7 @@ class PromptBot:
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         """Handle /start command"""
         user_id = update.effective_user.id
-        await self.db.setup_user(user_id, update.effective_user.username)
+        self.db.setup_user(user_id, update.effective_user.username)
 
         await update.message.reply_html(
             rf"👋 Welcome to AI Prompt Generator! \n\n"
@@ -209,7 +209,7 @@ Type /generate to get started!
             prompt = await self.llm.generate_prompt(best_template["prompt_structure"], context_vars)
 
             # Store feedback data
-            await self.db.store_user_feedback(
+            self.db.store_user_feedback(
                 user_id, prompt, "generated", str(context_vars)
             )
 
