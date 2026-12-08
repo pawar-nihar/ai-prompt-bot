@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-AI Prompt Generator Bot - Fast start for development
-Run locally on port 8000 for testing
+AI Prompt Generator Bot - High Performance Multi-Process Starter
+Runs both FastAPI and Telegram Bot 24/7
 """
 
 import os
-import asyncio
+import sys
+import multiprocessing
+import uvicorn
 from dotenv import load_dotenv
 
 # Load environment
@@ -17,100 +19,58 @@ def check_env():
     missing = [r for r in required if not os.getenv(r)]
     if missing:
         print(f"❌ Missing environment variables: {', '.join(missing)}")
-        print("Please check your .env file")
         return False
     return True
 
-def run_local():
-    """Run for local development with FastAPI server"""
+def run_api():
+    """Run FastAPI server for health checks and API access"""
     from fastapi import FastAPI, Request
-    from fastapi.responses import JSONResponse
     from fastapi.middleware.cors import CORSMiddleware
-    import uvicorn
     from database import Database
     from gemini_client import GeminiClient
 
-    app = FastAPI(title="AI Prompt Generator API", version="1.0")
-
-    # CORS for local testing
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    app = FastAPI(title="AI Prompt Bot API")
+    app.add_middleware(CORSMiddleware, allow_origins=["*"])
 
     db = Database()
     llm = GeminiClient()
 
     @app.get("/")
-    async def root():
-        return {"message": "AI Prompt Generator API", "status": "running"}
+    @app.get("/health")
+    async def health():
+        return {"status": "ok", "service": "prompt-bot"}
 
     @app.post("/generate")
-    async def generate_prompt(request: Request):
+    async def generate(request: Request):
         data = await request.json()
         query = data.get("query", "")
-        user_id = data.get("user_id", 0)
-
-        # Detect domain
         domain = db.detect_domain(query)
-
-        # Get templates
         templates = db.get_prompt_templates(domain)
-        template = templates[0]  # Pick first relevant
+        result = await llm.generate_prompt(templates[0]["prompt_structure"], {"task": query})
+        return {"prompt": result}
 
-        # Context variables
-        context_vars = {
-            "task": query,
-            "audience": "professionals",
-            "length": "comprehensive",
-            "intent": "clear and actionable",
-            "goal": "success",
-            "domain": domain,
-            "format": "structured text",
-            "tone": "professional",
-            "wordcount": "flexible",
-            "keywords": "N/A",
-            "hook": "Attention-grabbing opening",
-            "date": "2024"
-        }
-
-        # Generate prompt
-        result = await llm.generate_prompt(template["prompt_structure"], context_vars)
-
-        return {"prompt": result, "template": template["name"], "domain": domain}
-
-    @app.post("/feedback")
-    async def feedback(request: Request):
-        data = await request.json()
-        await db.store_user_feedback(
-            user_id=data["user_id"],
-            prompt=data["prompt"],
-            feedback=data["feedback"],
-            context=str(data.get("context", ""))
-        )
-        return {"status": "recorded"}
-
-    # Run the server
     port = int(os.getenv("PORT", 8000))
-    print(f"🚀 Starting API server on http://localhost:{port}")
+    print(f"🚀 API Health Check on port {port}")
     uvicorn.run(app, host="0.0.0.0", port=port)
 
 def run_bot():
-    """Run the Telegram bot directly"""
-    if not check_env():
-        return
-
+    """Run Telegram Bot"""
     print("🤖 Starting Telegram Bot...")
     from main_bot import main
-    main()
+    try:
+        main()
+    except Exception as e:
+        print(f"❌ Bot crashed: {e}")
 
 if __name__ == "__main__":
-    import sys
+    if not check_env():
+        sys.exit(1)
 
-    if len(sys.argv) > 1 and sys.argv[1] == "api":
-        run_local()
-    else:
-        run_bot()
+    # Use multiprocessing to run BOTH at once
+    # Render expects a web server on $PORT, so API runs in main process
+    # Bot runs in a separate process
+    bot_process = multiprocessing.Process(target=run_bot)
+    bot_process.start()
+
+    # Run API in main process to keep Render happy
+    run_api()
