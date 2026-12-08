@@ -18,7 +18,7 @@ class GeminiClient:
     def _configure_client(self, key: str):
         """Switch to a different API key"""
         genai.configure(api_key=key)
-        # Reverting to stable model name - ensure requirements.txt is updated to 0.7.0+
+        # Using the standard, robust model name
         self.model = genai.GenerativeModel('gemini-1.5-flash')
 
     def rotate_key(self):
@@ -61,13 +61,14 @@ Generate the complete prompt. Be specific, detailed, and professional. Follow th
             )
             return response.text
         except Exception as e:
-            if "quota" in str(e).lower() or "429" in str(e):
+            # Handle quota, 429, or 404 errors by rotating keys
+            if "quota" in str(e).lower() or "429" in str(e) or "404" in str(e):
                 self.rotate_key()
                 # Retry once
                 response = await asyncio.to_thread(
                     self.model.generate_content,
                     system_prompt,
-                    generation_config=genai.GenerationConfig(
+                    generation_config=genai.GenerativeConfig(
                         temperature=0.7,
                         top_p=0.95,
                         max_output_tokens=1500
@@ -91,7 +92,7 @@ Make specific improvements. Maintain the 6-slot structure (Role, Context, Task, 
         response = await asyncio.to_thread(
             self.model.generate_content,
             system_prompt,
-            generation_config=genai.GenerationConfig(temperature=0.5)
+            generation_config=genai.GenerativeConfig(temperature=0.5)
         )
         return response.text
 
@@ -116,7 +117,7 @@ Return as JSON with keys: role, context, task, framework, style, quality_bar
         response = await asyncio.to_thread(
             self.model.generate_content,
             system_prompt,
-            generation_config=genai.GenerationConfig(temperature=0.3)
+            generation_config=genai.GenerativeConfig(temperature=0.3)
         )
 
         try:
