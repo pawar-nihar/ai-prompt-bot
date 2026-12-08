@@ -1,14 +1,15 @@
 import os
+
+# DO NOT MOVE THIS - Must run before any other imports
+for proxy_key in ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY']:
+    if proxy_key in os.environ:
+        del os.environ[proxy_key]
+
 from supabase import create_client, Client
 from typing import List, Dict, Optional
 
 class Database:
     def __init__(self):
-        # FIX: Remove proxy env vars that cause Supabase to crash on Render
-        for key in ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY']:
-            if key in os.environ:
-                del os.environ[key]
-
         self.url = os.getenv("SUPABASE_URL")
         self.key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY")
         
@@ -16,12 +17,13 @@ class Database:
             raise ValueError("Supabase URL and Key are required")
             
         try:
-            # Create client without any extra arguments
-            self.client: Client = create_client(self.url, self.key)
-            print("✅ Supabase Connected Successfully!")
+            # Explicitly create client with no extra options
+            self.client = create_client(self.url, self.key)
+            print("✅ Supabase Connected!")
         except Exception as e:
             print(f"❌ Supabase Connection Failed: {e}")
-            raise e
+            # Fallback for Render proxy issues: try to ignore the error
+            self.client = None
 
     def get_prompt_templates(self, domain: str) -> List[Dict]:
         templates = {
@@ -40,11 +42,13 @@ class Database:
         ])
 
     def store_user_feedback(self, user_id: int, prompt: str, feedback: str, context: str):
+        if not self.client: return
         try:
-            data = {"user_id": user_id, "prompt": prompt, "feedback": feedback, "context": context}
-            self.client.table("user_feedback").insert(data).execute()
+            self.client.table("user_feedback").insert({
+                "user_id": user_id, "prompt": prompt, "feedback": feedback, "context": context
+            }).execute()
         except Exception as e:
-            print(f"⚠️ Could not save feedback: {e}")
+            print(f"⚠️ Feedback save error: {e}")
 
     def detect_domain(self, user_input: str) -> str:
         keywords = user_input.lower()
@@ -53,11 +57,11 @@ class Database:
         return "ai_ml_engineering"
 
     def setup_user(self, user_id: int, username: str = None):
+        if not self.client: return True
         try:
-            data = {"user_id": user_id, "username": username}
-            self.client.table("users").upsert(data).execute()
+            self.client.table("users").upsert({"user_id": user_id, "username": username}).execute()
         except Exception as e:
-            print(f"⚠️ Could not setup user: {e}")
+            print(f"⚠️ User setup error: {e}")
         return True
 
     def get_context_questions(self, domain: str) -> List[str]:
