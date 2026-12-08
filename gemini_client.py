@@ -14,10 +14,11 @@ class GeminiClient:
         self.key_cycle = cycle(self.keys)
         self._configure_client(self.keys[0])
 
-    def _configure_client(self, key: str):
+        def _configure_client(self, key: str):
         """Switch to a different API key"""
         genai.configure(api_key=key)
-        self.model = genai.GenerativeModel('gemini-1.5-flash')
+        # Using a more robust model name
+        self.model = genai.GenerativeModel('gemini-1.5-flash-latest')
 
     def rotate_key(self):
         """Rotate to next key when current one exceeds quota"""
