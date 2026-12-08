@@ -5,7 +5,7 @@ from itertools import cycle
 
 class GeminiClient:
     def __init__(self):
-        # 1. Clean proxy environment vars (CRITICAL for Render)
+        # Clean proxy env vars that break Supabase/Gemini on Render
         for proxy_key in ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY']:
             if proxy_key in os.environ:
                 del os.environ[proxy_key]
@@ -13,47 +13,50 @@ class GeminiClient:
         api_keys = os.getenv("GEMINI_API_KEYS", "").split(",")
         self.keys = [k.strip() for k in api_keys if k.strip()]
         if not self.keys:
-            raise ValueError("No GEMINI_API_KEYS found")
+            raise ValueError("No GEMINI_API_KEYS found in environment")
         
         self.key_cycle = cycle(self.keys)
         self._configure_client(self.keys[0])
 
     def _configure_client(self, key: str):
-        """Configure client and auto-discover a working model"""
+        """Configure client with stable endpoint and model"""
         genai.configure(
             api_key=key,
             client_options={'api_endpoint': 'https://generativelanguage.googleapis.com'}
         )
-        
-        # Auto-discover a working model
-        try:
-            # List all available models
-            models = genai.list_models()
-            # Look for a 1.5 flash model
-            for m in models:
-                if 'gemini-1.5-flash' in m.name:
-                    self.model = genai.GenerativeModel(m.name)
-                    print(f"✅ Auto-selected model: {m.name}")
-                    return
-            
-            # Fallback
-            self.model = genai.GenerativeModel('gemini-1.5-flash')
-        except Exception as e:
-            print(f"⚠️ Auto-discovery failed, using default: {e}")
-            self.model = genai.GenerativeModel('gemini-1.5-flash')
+        self.model = genai.GenerativeModel('gemini-1.5-flash')
 
     def rotate_key(self):
+        """Rotate to next key when quota is hit"""
         key = next(self.key_cycle)
         self._configure_client(key)
         return key
 
     async def generate_prompt(self, template: str, context_vars: dict) -> str:
-        prompt = template.format(**context_vars)
-        system_prompt = f"Act as a premium prompt engineer. Generate a high-quality prompt following the R-C-T-F-S-C-Q pattern based on: {context_vars}. Template: {prompt}"
+        """Generate a premium prompt using Gemini"""
+        prompt_pattern = template.format(**context_vars)
+        
+        system_prompt = f"""
+You are a elite prompt engineer trained on 500+ expert prompt engineering frameworks (McKinsey, Google, OpenAI).
+Your task is to take the user's request and turn it into an exceptionally detailed, professional prompt following the R-C-T-F-S-C-Q pattern (Role, Context, Task, Framework, Style, Constraints, Quality bar).
+
+User context variables: {context_vars}
+Base Template Structure: {prompt_pattern}
+
+Generate the final, fully fleshed-out prompt now. Output only the prompt in clean markdown.
+"""
 
         try:
-            return await asyncio.to_thread(self.model.generate_content, system_prompt)
+            response = await asyncio.wait_for(
+                asyncio.to_thread(self.model.generate_content, system_prompt),
+                timeout=30.0
+            )
+            return response.text
         except Exception as e:
-            # If it fails, rotate key AND retry once
-            self.rotate_key()
-            return await asyncio.to_thread(self.model.generate_content, system_prompt)
+            if "quota" in str(e).lower() or "429" in str(e) or "404" in str(e):
+                print(f"⚠️ Rotating API key due to error: {e}")
+                self.rotate_key()
+                response = await asyncio.to_thread(self.model.generate_content, system_prompt)
+                return response.text
+            else:
+                raise e
