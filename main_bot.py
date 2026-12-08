@@ -94,17 +94,14 @@ Type /generate to get started!
         user_id = update.effective_user.id
         query = update.message.text.strip()
 
-        # Detect domain
         domain = self.db.detect_domain(query)
 
-        # Store query
         self.user_context[user_id] = {
             "query": query,
             "domain": domain,
             "context_vars": {}
         }
 
-        # Ask context questions
         questions = self.db.get_context_questions(domain)
         self.user_context[user_id]["questions"] = questions
 
@@ -177,8 +174,11 @@ Type /generate to get started!
         templates = self.db.get_prompt_templates(domain)
         best_template = templates[0]
 
+        # FIX: Added 'topic' matching user query so templates formatting never fails
+        query_text = user_data["query"]
         context_vars = {
-            "task": user_data["query"],
+            "task": query_text,
+            "topic": query_text,
             "audience": "professionals",
             "length": "comprehensive",
             "intent": "clear and actionable",
@@ -198,7 +198,6 @@ Type /generate to get started!
         try:
             prompt = await self.llm.generate_prompt(best_template["prompt_structure"], context_vars)
 
-            # Store feedback data (Synchronous)
             self.db.store_user_feedback(
                 user_id, prompt, "generated", str(context_vars)
             )
@@ -208,7 +207,7 @@ Type /generate to get started!
         except Exception as e:
             logger.error(f"Generation error: {e}")
             await (update.message if update else context.bot.send_message).reply_text(
-                "Oops! Something went wrong. Let me try again..."
+                "Oops! Something went wrong generating your prompt. Let me try again..."
             )
             self.llm.rotate_key()
 
