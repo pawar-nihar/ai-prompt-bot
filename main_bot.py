@@ -2,8 +2,7 @@ import os
 import logging
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import (
-    ApplicationBuilder, CommandHandler, MessageHandler,
-    ContextTypes, filters
+    ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 )
 from database import Database
 from gemini_client import GeminiClient
@@ -75,12 +74,12 @@ class PromptBot:
         status_msg = await update.message.reply_text("🔄 Crafting your premium prompt using expert templates...")
 
         try:
-            # 1. Detect domain
+            # 1. Detect domain and pick template
             domain = self.db.detect_domain(query)
             templates = self.db.get_prompt_templates(domain)
             best_template = templates[0]
 
-            # 2. Build context safely with fallbacks so formatting never crashes
+            # 2. Build context variables with comprehensive fallbacks
             context_vars = {
                 "task": query,
                 "topic": query,
@@ -91,7 +90,7 @@ class PromptBot:
                 "intent": "clear, actionable, and rigorous",
                 "goal": "achieve high success and conversion",
                 "domain": domain,
-                "format": "structured markdown and JSON where applicable",
+                "format": "structured markdown",
                 "tone": "professional, authoritative, and precise",
                 "wordcount": "flexible and thorough",
                 "keywords": query,
@@ -131,7 +130,7 @@ class PromptBot:
             await context.bot.edit_message_text(
                 chat_id=update.effective_chat.id,
                 message_id=status_msg.message_id,
-                text="❌ Oops! Something went wrong generating your prompt. Please try again."
+                text="❌ Oops! Something went wrong generating your prompt. Please check your Gemini API key in Render."
             )
 
 def main():
