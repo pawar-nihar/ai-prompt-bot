@@ -24,8 +24,8 @@ class GeminiClient:
 
         self.clients = [genai.Client(api_key=k) for k in keys]
         self._next = 0
-        # gemini-1.5-flash is retired; override with GEMINI_MODEL env var if needed
-        self.model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        # Older Gemini models get retired; set GEMINI_MODEL on Render to change without editing code
+        self.model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
     def generate_prompt(self, template: str, context_vars: dict) -> str:
         """Blocking call. main_bot runs it in a thread via asyncio.to_thread."""
