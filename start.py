@@ -43,8 +43,9 @@ def run_api():
 
     app = FastAPI()
 
-    @app.get("/")
-    @app.get("/health")
+    # GET and HEAD: uptime monitors often use HEAD
+    @app.api_route("/", methods=["GET", "HEAD"])
+    @app.api_route("/health", methods=["GET", "HEAD"])
     def health():
         return {"status": "ok"}
 
@@ -55,7 +56,7 @@ def run_api():
 def bot_supervisor():
     """Restart the bot process if it dies, with a pause to avoid a crash loop."""
     while True:
-        p = multiprocessing.Process(target=run_bot)
+        p = multiprocessing.Process(target=run_bot, daemon=True)  # daemon: dies with the web server
         p.start()
         p.join()
         print(f"⚠️ Bot process exited (code {p.exitcode}). Restarting in 10s...", flush=True)
