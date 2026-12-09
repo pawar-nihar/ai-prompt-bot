@@ -112,7 +112,8 @@ class PromptBot:
 
 
 def main():
-    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    # strip stray spaces, newlines or quotes that often sneak in when pasting
+    token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip().strip("\"'")
     if not token:
         logger.error("TELEGRAM_BOT_TOKEN is missing!")
         return
