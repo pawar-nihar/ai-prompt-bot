@@ -1,11 +1,15 @@
 import os
+import re
+import html
 import asyncio
 import logging
 import traceback
-from telegram import Update
-from telegram.error import Conflict, NetworkError, TimedOut
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
+from telegram.error import BadRequest, Conflict, NetworkError, TimedOut
 from telegram.ext import (
     ApplicationBuilder,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
@@ -23,7 +27,25 @@ logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
-MAX_LEN = 3900  # Telegram limit is 4096 chars
+MAX_PROMPT_CHARS = 3300      # prompt text kept before escaping
+MAX_TELEGRAM_CHARS = 4000    # hard Telegram limit is 4096 (HTML tags included)
+MAX_QUERY_CHARS = 2000
+GEMINI_TIMEOUT = 60          # seconds
+MAX_REMEMBERED = 30          # remembered requests per chat (for the Regenerate button)
+
+REGEN_KEYBOARD = InlineKeyboardMarkup(
+    [[InlineKeyboardButton("🔄 Regenerate", callback_data="regen")]]
+)
+
+WELCOME = (
+    "👋 Welcome! Tell me what you want in a few words and I will turn it into a "
+    "premium, ready-to-paste AI prompt.\n\n"
+    "Examples:\n"
+    "• a presentation about renewable energy\n"
+    "• python script to rename files\n"
+    "• instagram reel ideas for my spice brand\n\n"
+    "Tap the prompt box to copy it, or press 🔄 Regenerate for a new version."
+)
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -56,59 +78,160 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
             logger.exception("Could not notify user about the error")
 
 
+def format_reply(label: str, prompt: str) -> str:
+    """HTML message with the prompt inside a tap-to-copy <pre> block, always < 4000 chars."""
+    prompt = prompt.strip()[:MAX_PROMPT_CHARS]
+
+    def build(p: str) -> str:
+        return (
+            f"✨ <b>Premium Prompt</b> · {html.escape(label, quote=False)}\n\n"
+            f"<pre>{html.escape(p, quote=False)}</pre>\n\n"
+            "👆 Tap the box to copy it."
+        )
+
+    text = build(prompt)
+    # escaping & < > makes text longer, so shrink until it fits
+    while len(text) > MAX_TELEGRAM_CHARS and prompt:
+        prompt = prompt[: int(len(prompt) * 0.9)]
+        text = build(prompt)
+    return text
+
+
+def friendly_error(e: Exception) -> str:
+    if isinstance(e, (asyncio.TimeoutError, TimeoutError)):
+        return "The AI took too long to answer. Please press Regenerate."
+    msg = str(e).strip() or e.__class__.__name__
+    return f"Could not generate the prompt: {msg[:300]}"
+
+
 class PromptBot:
     def __init__(self, db: Database, llm: GeminiClient):
         self.db = db
         self.llm = llm
 
-    async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text(
-            "👋 Welcome! Type anything to generate a premium prompt."
+    # ---------- helpers ----------
+
+    async def _edit(self, context, chat_id, message_id, text, html_mode=False, kb=None):
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                text=text,
+                parse_mode=ParseMode.HTML if html_mode else None,
+                reply_markup=kb,
+            )
+        except BadRequest as e:
+            if "not modified" in str(e).lower():
+                return
+            if html_mode:
+                # HTML was rejected for some reason: resend as plain text
+                plain = html.unescape(re.sub(r"<[^>]+>", "", text))
+                await context.bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text=plain[:MAX_TELEGRAM_CHARS],
+                    reply_markup=kb,
+                )
+            else:
+                raise
+
+    async def _build_prompt(self, query: str):
+        domain = self.db.detect_domain(query)
+        label = self.db.get_domain_label(domain)
+        templates = self.db.get_prompt_templates(domain)
+        if not templates:
+            raise ValueError(f"No prompt template found for '{domain}'")
+
+        context_vars = {
+            "task": query,
+            "topic": query,
+            "audience": "the user's intended audience",
+            "domain": domain,
+            "domain_label": label,
+        }
+        # generate_prompt is blocking, so run it in a worker thread with a time limit
+        prompt = await asyncio.wait_for(
+            asyncio.to_thread(
+                self.llm.generate_prompt, templates[0]["prompt_structure"], context_vars
+            ),
+            timeout=GEMINI_TIMEOUT,
         )
+        return label, str(prompt)
+
+    async def _generate_and_show(self, context, chat_id, message_id, query):
+        try:
+            label, prompt = await self._build_prompt(query)
+            await self._edit(
+                context, chat_id, message_id,
+                format_reply(label, prompt), html_mode=True, kb=REGEN_KEYBOARD,
+            )
+        except Exception as e:
+            logger.exception("Prompt generation failed")
+            try:
+                await self._edit(
+                    context, chat_id, message_id,
+                    f"❌ {friendly_error(e)}", kb=REGEN_KEYBOARD,
+                )
+            except Exception:
+                logger.exception("Could not show the error message")
+
+    # ---------- handlers ----------
+
+    async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if update.message:
+            await update.message.reply_text(WELCOME)
 
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not update.message or not update.message.text:
             return
 
         query = update.message.text.strip()
+        if not query:
+            return
+        if len(query) > MAX_QUERY_CHARS:
+            await update.message.reply_text(
+                f"Your message is too long. Please keep it under {MAX_QUERY_CHARS} characters."
+            )
+            return
+
         msg = await update.message.reply_text("🔄 Generating...")
-        chat_id = update.effective_chat.id
 
+        # remember the request so the Regenerate button can reuse it
+        remembered = context.chat_data.setdefault("queries", {})
+        remembered[msg.message_id] = query
+        while len(remembered) > MAX_REMEMBERED:
+            remembered.pop(next(iter(remembered)))
+
+        await self._generate_and_show(
+            context, update.effective_chat.id, msg.message_id, query
+        )
+
+    async def regenerate(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        q = update.callback_query
+        if not q or not q.message:
+            return
+
+        chat_id = q.message.chat.id
+        message_id = q.message.message_id
+        original = context.chat_data.get("queries", {}).get(message_id)
+        if not original:
+            await q.answer(
+                "This request has expired. Please send it again.", show_alert=True
+            )
+            return
+
+        busy = context.chat_data.setdefault("busy", set())
+        if message_id in busy:
+            await q.answer("Already generating...")
+            return
+
+        busy.add(message_id)
         try:
-            domain = self.db.detect_domain(query)
-            templates = self.db.get_prompt_templates(domain)
-            if not templates:
-                raise ValueError(f"No prompt template found for domain '{domain}'")
-            template = templates[0]
-
-            context_vars = {
-                "task": query,
-                "topic": query,
-                "audience": "professionals",
-                "domain": domain,
-            }
-            # generate_prompt is a blocking (sync) call -> run it in a worker thread
-            prompt = await asyncio.to_thread(
-                self.llm.generate_prompt, template["prompt_structure"], context_vars
-            )
-            prompt = str(prompt)[:MAX_LEN]
-
-            # Plain text first: no Markdown parsing = no "can't parse entities" errors
-            await context.bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=msg.message_id,
-                text=f"✨ Premium Prompt:\n\n{prompt}",
-            )
-        except Exception as e:
-            logger.exception("handle_message failed")
-            try:
-                await context.bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=msg.message_id,
-                    text=f"❌ Error: {str(e)[:500]}",
-                )
-            except Exception:
-                logger.exception("Could not edit the error message")
+            await q.answer("Regenerating...")
+            await self._edit(context, chat_id, message_id, "🔄 Regenerating...")
+            await self._generate_and_show(context, chat_id, message_id, original)
+        finally:
+            busy.discard(message_id)
 
 
 def main():
@@ -121,7 +244,8 @@ def main():
     bot = PromptBot(Database(), GeminiClient())
     app = ApplicationBuilder().token(token).build()
 
-    app.add_handler(CommandHandler("start", bot.start))
+    app.add_handler(CommandHandler(["start", "help"], bot.start))
+    app.add_handler(CallbackQueryHandler(bot.regenerate, pattern="^regen$"))
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, bot.handle_message)
     )

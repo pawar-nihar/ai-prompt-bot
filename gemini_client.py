@@ -29,10 +29,20 @@ class GeminiClient:
 
     def generate_prompt(self, template: str, context_vars: dict) -> str:
         """Blocking call. main_bot runs it in a thread via asyncio.to_thread."""
-        task_text = template.format_map(_SafeDict(context_vars))
+        brief = template.format_map(_SafeDict(context_vars))
         contents = (
-            "Act as an expert prompt engineer. Write one premium, ready-to-use prompt "
-            f"for this request. Follow the R-C-T-F-S-C-Q pattern.\n\nRequest: {task_text}"
+            "You are an expert prompt engineer. Write ONE ready-to-paste prompt that the "
+            "user will give to another AI assistant.\n"
+            "The prompt must follow the R-C-T-F-S-C-Q structure with these labelled "
+            "sections, in this order: Role, Context, Task, Format, Style, Constraints, Questions.\n"
+            "Rules:\n"
+            "- Output ONLY the finished prompt. No introduction, no closing remarks.\n"
+            "- Plain text only. Do not use markdown symbols such as *, #, or backticks.\n"
+            "- Do not mention any specific AI model names or version numbers.\n"
+            "- Do not invent facts about the user. Use [square brackets] for details the user should fill in.\n"
+            "- In the Questions section, list 2-3 short clarifying questions the other AI should ask first.\n"
+            "- Keep the whole prompt under 350 words.\n\n"
+            "Brief:\n" + brief
         )
 
         last_error = None
