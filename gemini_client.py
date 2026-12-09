@@ -1,23 +1,55 @@
 import os
+import logging
 from google import genai
-from google.genai import types
+
+logger = logging.getLogger(__name__)
+
+
+class _SafeDict(dict):
+    """Leaves unknown {placeholders} untouched instead of raising KeyError."""
+
+    def __missing__(self, key):
+        return "{" + key + "}"
+
 
 class GeminiClient:
     def __init__(self):
-        for p in ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY']:
-            if p in os.environ: del os.environ[p]
+        for p in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]:
+            os.environ.pop(p, None)
 
-        api_key = os.getenv("GEMINI_API_KEYS", "").strip()
-        # Use the modern GenAI Client (v3)
-        self.client = genai.Client(api_key=api_key)
-        self.model_name = "gemini-1.5-flash"
+        # GEMINI_API_KEYS may hold one key or several separated by commas
+        keys = [k.strip() for k in os.getenv("GEMINI_API_KEYS", "").split(",") if k.strip()]
+        if not keys:
+            raise RuntimeError("GEMINI_API_KEYS is missing or empty")
+
+        self.clients = [genai.Client(api_key=k) for k in keys]
+        self._next = 0
+        # gemini-1.5-flash is retired; override with GEMINI_MODEL env var if needed
+        self.model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
     def generate_prompt(self, template: str, context_vars: dict) -> str:
-        prompt = template.format(**context_vars)
-        system_prompt = f"Act as an expert prompt engineer. Task: {prompt}. Follow R-C-T-F-S-C-Q pattern."
-        
-        response = self.client.models.generate_content(
-            model=self.model_name,
-            contents=system_prompt
+        """Blocking call. main_bot runs it in a thread via asyncio.to_thread."""
+        task_text = template.format_map(_SafeDict(context_vars))
+        contents = (
+            "Act as an expert prompt engineer. Write one premium, ready-to-use prompt "
+            f"for this request. Follow the R-C-T-F-S-C-Q pattern.\n\nRequest: {task_text}"
         )
-        return response.text
+
+        last_error = None
+        # Try each API key once (simple rotation if one is rate-limited)
+        for _ in range(len(self.clients)):
+            client = self.clients[self._next]
+            self._next = (self._next + 1) % len(self.clients)
+            try:
+                response = client.models.generate_content(
+                    model=self.model_name, contents=contents
+                )
+                text = (response.text or "").strip()
+                if text:
+                    return text
+                last_error = RuntimeError("Gemini returned an empty response")
+            except Exception as e:
+                logger.warning("Gemini call failed with one key: %s", e)
+                last_error = e
+
+        raise RuntimeError(f"Gemini request failed: {last_error}")
